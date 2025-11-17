@@ -1,0 +1,23 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Premium Trading Client",
+  "outputfilename": "premium-trading-client",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "http://localhost:5173",
+  "author": {
+    "name": "Omelya",
+    "email": "support@example.com"
+  },
+  "info": {
+    "companyName": "Premium Trading",
+    "productName": "Premium Trading Client",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright © 2024 Premium Trading",
+    "comments": "Automated crypto arbitrage trading client"
+  },
+  "wailsjsdir": "./frontend/src/wailsjs",
+  "version": "2",
+  "outputType": "desktop"
+}
