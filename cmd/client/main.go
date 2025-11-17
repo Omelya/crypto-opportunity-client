@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/Omelya/crypto_opportunity_client/internal/auth"
 	"github.com/Omelya/crypto_opportunity_client/internal/config"
 	"github.com/Omelya/crypto_opportunity_client/internal/exchange"
+	"github.com/Omelya/crypto_opportunity_client/internal/logger"
 	"github.com/Omelya/crypto_opportunity_client/internal/models"
 	"github.com/Omelya/crypto_opportunity_client/internal/storage"
 	"github.com/Omelya/crypto_opportunity_client/internal/trading"
@@ -38,6 +40,31 @@ var (
 )
 
 func main() {
+	// Initialize logger
+	logLevel := os.Getenv("LOG_LEVEL")
+	if logLevel == "" {
+		logLevel = "info"
+	}
+
+	logConfig := logger.Config{
+		Level:      logLevel,
+		Console:    true,
+		File:       true,
+		FilePath:   "logs/premium-client.log",
+		MaxSize:    100,
+		MaxBackups: 3,
+		MaxAge:     28,
+		Compress:   true,
+	}
+
+	if err := logger.Init(logConfig); err != nil {
+		log.Fatalf("Failed to initialize logger: %v", err)
+	}
+
+	logger.Log.Info().
+		Str("version", appVersion).
+		Msg("Starting Premium Trading Client")
+
 	app := &cli.App{
 		Name:    appName,
 		Version: appVersion,
@@ -400,21 +427,27 @@ func cmdExchangeRemove(c *cli.Context) error {
 }
 
 func cmdStart(c *cli.Context) error {
+	logger.Log.Info().Msg("Starting Premium Trading Client")
 	fmt.Println("🚀 Starting Premium Trading Client...")
 
 	// Load config
 	var err error
 	cfg, err = config.Load("")
 	if err != nil {
+		logger.Log.Error().Err(err).Msg("Failed to load config")
 		return fmt.Errorf("config not found. Run 'premium-client init' first")
 	}
+	logger.Log.Debug().Msg("Configuration loaded successfully")
 
 	// Initialize database
 	db, err = storage.NewDatabase(cfg.Storage.DataDir)
 	if err != nil {
+		logger.Log.Error().Err(err).Msg("Failed to initialize database")
 		return fmt.Errorf("failed to initialize database: %w", err)
 	}
 	defer db.Close()
+
+	logger.Log.Info().Str("data_dir", cfg.Storage.DataDir).Msg("Database initialized")
 
 	tradeHistory = storage.NewTradeHistory(db.GetDB())
 	stats = storage.NewStatistics(db.GetDB())
@@ -447,9 +480,12 @@ func cmdStart(c *cli.Context) error {
 
 	// Load exchange credentials
 	exchanges, _ := keyManager.ListExchanges()
+	logger.Log.Info().Int("count", len(exchanges)).Msg("Loading exchange credentials")
+
 	for _, name := range exchanges {
 		creds, err := keyManager.GetCredentials(name)
 		if err != nil {
+			logger.Log.Warn().Str("exchange", name).Err(err).Msg("Failed to load credentials")
 			continue
 		}
 
@@ -463,11 +499,13 @@ func cmdStart(c *cli.Context) error {
 
 		if client != nil {
 			exchangeFactory.RegisterClient(name, client)
+			logger.Log.Info().Str("exchange", name).Msg("Exchange client registered")
 			fmt.Printf("✅ Loaded %s exchange\n", name)
 		}
 	}
 
 	// Initialize trading bot
+	logger.Log.Info().Msg("Initializing trading bot")
 	bot = trading.NewBot(cfg, exchangeFactory)
 
 	// Set callbacks
@@ -497,18 +535,55 @@ func cmdStart(c *cli.Context) error {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
 
+	logger.Log.Info().Msg("Connected to server successfully")
+	logger.Log.Info().Msg("Trading bot is running. Press Ctrl+C to stop")
+
 	fmt.Println("✅ Connected to server")
 	fmt.Println("🤖 Trading bot is running...")
 	fmt.Println("   Press Ctrl+C to stop")
 
-	// Wait for interrupt signal
+	// Wait for interrupt signal with graceful shutdown
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	<-sigChan
+	sig := <-sigChan
 
-	fmt.Println("\n🛑 Shutting down...")
-	bot.Stop()
-	wsClient.Disconnect()
+	logger.Log.Info().
+		Str("signal", sig.String()).
+		Msg("Received shutdown signal, initiating graceful shutdown")
+
+	fmt.Println("\n🛑 Shutting down gracefully...")
+
+	// Create shutdown context with timeout
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Shutdown components in order
+	shutdownComplete := make(chan struct{})
+	go func() {
+		// Stop accepting new trades
+		logger.Log.Info().Msg("Stopping trading bot")
+		bot.Stop()
+
+		// Disconnect WebSocket
+		logger.Log.Info().Msg("Disconnecting from server")
+		wsClient.Disconnect()
+
+		// Close database
+		logger.Log.Info().Msg("Closing database connection")
+		db.Close()
+
+		close(shutdownComplete)
+	}()
+
+	// Wait for graceful shutdown or timeout
+	select {
+	case <-shutdownComplete:
+		logger.Log.Info().Msg("Graceful shutdown completed successfully")
+		fmt.Println("✅ Shutdown complete")
+	case <-shutdownCtx.Done():
+		logger.Log.Warn().Msg("Shutdown timeout exceeded, forcing exit")
+		fmt.Println("⚠️  Shutdown timeout - forcing exit")
+	}
 
 	return nil
 }

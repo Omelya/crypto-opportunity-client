@@ -163,6 +163,58 @@ exchanges:
     trading_fee: 0.1
 ```
 
+## 🏭 Production Features
+
+### Structured Logging
+
+Клієнт використовує **zerolog** для structured logging з автоматичною ротацією:
+
+- **Console output**: Кольорові логи для розробки
+- **File output**: JSON логи для production (`logs/premium-client.log`)
+- **Auto-rotation**: Максимум 100MB на файл, зберігає 3 бекапи
+- **Retention**: 28 днів
+- **Compression**: Автоматичне стиснення старих логів
+
+Налаштування рівня логування:
+```bash
+export LOG_LEVEL=debug  # debug, info, warn, error
+./premium-client start
+```
+
+### API Retry Logic
+
+Всі критичні API операції мають **exponential backoff retry**:
+- **Max attempts**: 3
+- **Base delay**: 1 секунда
+- **Max delay**: 10 секунд
+- **Backoff**: 1s → 2s → 4s
+
+Застосовано до:
+- `GetBalance()` - отримання балансів
+- `PlaceOrder()` - розміщення ордерів
+- `GetOrder()` - перевірка статусу ордерів
+
+### Graceful Shutdown
+
+При отриманні SIGTERM/SIGINT:
+1. Припиняє прийом нових трейдів
+2. Коректно закриває WebSocket
+3. Закриває з'єднання з базою даних
+4. Timeout: 30 секунд (форсований вихід якщо перевищено)
+
+```bash
+# Graceful shutdown
+kill -TERM <pid>
+
+# Or Ctrl+C
+```
+
+### Error Handling
+
+- **Partial fills**: Приймає частково виконані ордери при таймауті
+- **Stuck trades**: Автоматичне виявлення "застряглих" трейдів (buy filled, sell failed)
+- **Symbol parsing**: Покращений парсинг для всіх торгових пар
+
 ## 🔐 Безпека
 
 ### Зберігання API Ключів
@@ -173,6 +225,22 @@ exchanges:
 - **Linux**: Secret Service API (GNOME Keyring, KWallet)
 
 Якщо OS keyring недоступний, використовується **AES-256-GCM** шифрування в файлі.
+
+### JWT Secret
+
+**⚠️ ВАЖЛИВО для Production:**
+
+Встановіть безпечний JWT secret через змінну середовища:
+
+```bash
+# Generate secure secret
+openssl rand -base64 32
+
+# Set environment variable
+export JWT_SECRET_KEY=<your-generated-secret>
+```
+
+Використовуйте `.env` файл (скопіюйте з `.env.example`).
 
 ### Важливо ⚠️
 
@@ -322,6 +390,50 @@ github.com/adshao/go-binance/v2  # Binance API
 github.com/hirokisan/bybit/v2    # Bybit API
 github.com/golang-jwt/jwt/v5     # JWT
 ```
+
+## 🚀 Production Deployment
+
+Для розгортання в production середовищі, ознайомтесь з детальною інструкцією:
+
+📖 **[PRODUCTION_GUIDE.md](./PRODUCTION_GUIDE.md)**
+
+Основні кроки:
+
+1. **Налаштування середовища**:
+   ```bash
+   # Скопіюйте приклад конфігурації
+   cp .env.example .env
+
+   # Згенеруйте безпечний JWT secret
+   openssl rand -base64 32
+
+   # Встановіть в .env
+   JWT_SECRET_KEY=<your-generated-secret>
+   LOG_LEVEL=info
+   ```
+
+2. **Systemd service** (Linux):
+   ```bash
+   sudo cp premium-client.service /etc/systemd/system/
+   sudo systemctl enable premium-client
+   sudo systemctl start premium-client
+   ```
+
+3. **Моніторинг**:
+   - Логи: `journalctl -u premium-client -f`
+   - Файлові логи: `tail -f logs/premium-client.log`
+   - Статус: `systemctl status premium-client`
+
+4. **Бекапи**:
+   - База даних: `sqlite3 data/trades.db ".backup backup.db"`
+   - Автоматичні щоденні бекапи (cron)
+
+Детальніше про:
+- Graceful shutdown (30s timeout)
+- Log rotation (100MB, 3 backups, 28 days)
+- Security best practices
+- Monitoring and alerting
+- Troubleshooting
 
 ## ❓ FAQ
 

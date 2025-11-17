@@ -225,30 +225,39 @@ func (b *BybitClient) GetOrder(symbol, orderID string) (*Order, error) {
 	}, DefaultRetryConfig())
 }
 
-// parseBybitOrderItem converts Bybit order item to our Order type
-func (b *BybitClient) parseBybitOrderItem(item interface{}, symbol string) *Order {
-	// Since we don't have access to the exact type definition, we'll use type assertion
-	// This is a simplified implementation that extracts what we can
-	// In production, you'd want to use the actual Bybit SDK types properly
+// parseBybitOrderItem converts Bybit V5GetOrder to our Order type
+func (b *BybitClient) parseBybitOrderItem(item bybit.V5GetOrder, symbol string) *Order {
+	price, _ := strconv.ParseFloat(item.Price, 64)
+	quantity, _ := strconv.ParseFloat(item.Qty, 64)
+	executedQty, _ := strconv.ParseFloat(item.CumExecQty, 64)
 
-	order := &Order{
-		OrderID:     "",
-		Symbol:      symbol,
-		Side:        OrderSideBuy,
-		Type:        OrderTypeMarket,
-		Price:       0,
-		Quantity:    0,
-		ExecutedQty: 0,
-		Status:      OrderStatusFilled, // Assume filled for completed orders
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+	side := OrderSideBuy
+	if item.Side == bybit.SideSell {
+		side = OrderSideSell
 	}
 
-	// Try to extract fields using reflection or type assertion
-	// For now, return a basic order that at least compiles
-	// TODO: Implement proper type parsing when Bybit SDK types are available
+	orderType := OrderTypeMarket
+	if item.OrderType == bybit.OrderTypeLimit {
+		orderType = OrderTypeLimit
+	}
 
-	return order
+	status := mapBybitStatus(item.OrderStatus)
+
+	createdTime, _ := strconv.ParseInt(item.CreatedTime, 10, 64)
+	updatedTime, _ := strconv.ParseInt(item.UpdatedTime, 10, 64)
+
+	return &Order{
+		OrderID:     item.OrderID,
+		Symbol:      string(item.Symbol),
+		Side:        side,
+		Type:        orderType,
+		Price:       price,
+		Quantity:    quantity,
+		ExecutedQty: executedQty,
+		Status:      status,
+		CreatedAt:   time.Unix(0, createdTime*int64(time.Millisecond)),
+		UpdatedAt:   time.Unix(0, updatedTime*int64(time.Millisecond)),
+	}
 }
 
 // CancelOrder cancels an order
