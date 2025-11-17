@@ -77,31 +77,33 @@ func (b *BinanceClient) ValidateKeys() (*ValidationResult, error) {
 
 // GetBalance returns balance for specific asset
 func (b *BinanceClient) GetBalance(asset string) (*Balance, error) {
-	ctx := context.Background()
+	return WithRetry(func() (*Balance, error) {
+		ctx := context.Background()
 
-	account, err := b.client.NewGetAccountService().Do(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, balance := range account.Balances {
-		if balance.Asset == asset {
-			free, _ := strconv.ParseFloat(balance.Free, 64)
-			locked, _ := strconv.ParseFloat(balance.Locked, 64)
-
-			return &Balance{
-				Asset:  asset,
-				Free:   free,
-				Locked: locked,
-			}, nil
+		account, err := b.client.NewGetAccountService().Do(ctx)
+		if err != nil {
+			return nil, err
 		}
-	}
 
-	return &Balance{
-		Asset:  asset,
-		Free:   0,
-		Locked: 0,
-	}, nil
+		for _, balance := range account.Balances {
+			if balance.Asset == asset {
+				free, _ := strconv.ParseFloat(balance.Free, 64)
+				locked, _ := strconv.ParseFloat(balance.Locked, 64)
+
+				return &Balance{
+					Asset:  asset,
+					Free:   free,
+					Locked: locked,
+				}, nil
+			}
+		}
+
+		return &Balance{
+			Asset:  asset,
+			Free:   0,
+			Locked: 0,
+		}, nil
+	}, DefaultRetryConfig())
 }
 
 // GetBalances returns all balances
@@ -132,75 +134,79 @@ func (b *BinanceClient) GetBalances() (map[string]*Balance, error) {
 
 // PlaceOrder places a new order
 func (b *BinanceClient) PlaceOrder(req *OrderRequest) (*Order, error) {
-	ctx := context.Background()
+	return WithRetry(func() (*Order, error) {
+		ctx := context.Background()
 
-	orderService := b.client.NewCreateOrderService().
-		Symbol(req.Symbol).
-		Side(binance.SideType(req.Side)).
-		Type(binance.OrderType(req.Type)).
-		Quantity(fmt.Sprintf("%.8f", req.Quantity))
+		orderService := b.client.NewCreateOrderService().
+			Symbol(req.Symbol).
+			Side(binance.SideType(req.Side)).
+			Type(binance.OrderType(req.Type)).
+			Quantity(fmt.Sprintf("%.8f", req.Quantity))
 
-	if req.Type == OrderTypeLimit {
-		orderService = orderService.
-			Price(fmt.Sprintf("%.8f", req.Price)).
-			TimeInForce(binance.TimeInForceTypeGTC)
-	}
+		if req.Type == OrderTypeLimit {
+			orderService = orderService.
+				Price(fmt.Sprintf("%.8f", req.Price)).
+				TimeInForce(binance.TimeInForceTypeGTC)
+		}
 
-	response, err := orderService.Do(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to place order: %w", err)
-	}
+		response, err := orderService.Do(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to place order: %w", err)
+		}
 
-	executedQty, _ := strconv.ParseFloat(response.ExecutedQuantity, 64)
-	price, _ := strconv.ParseFloat(response.Price, 64)
+		executedQty, _ := strconv.ParseFloat(response.ExecutedQuantity, 64)
+		price, _ := strconv.ParseFloat(response.Price, 64)
 
-	return &Order{
-		OrderID:     strconv.FormatInt(response.OrderID, 10),
-		Symbol:      response.Symbol,
-		Side:        OrderSide(response.Side),
-		Type:        OrderType(response.Type),
-		Price:       price,
-		Quantity:    req.Quantity,
-		ExecutedQty: executedQty,
-		Status:      OrderStatus(response.Status),
-		CreatedAt:   time.Unix(0, response.TransactTime*int64(time.Millisecond)),
-		UpdatedAt:   time.Unix(0, response.TransactTime*int64(time.Millisecond)),
-	}, nil
+		return &Order{
+			OrderID:     strconv.FormatInt(response.OrderID, 10),
+			Symbol:      response.Symbol,
+			Side:        OrderSide(response.Side),
+			Type:        OrderType(response.Type),
+			Price:       price,
+			Quantity:    req.Quantity,
+			ExecutedQty: executedQty,
+			Status:      OrderStatus(response.Status),
+			CreatedAt:   time.Unix(0, response.TransactTime*int64(time.Millisecond)),
+			UpdatedAt:   time.Unix(0, response.TransactTime*int64(time.Millisecond)),
+		}, nil
+	}, DefaultRetryConfig())
 }
 
 // GetOrder retrieves order status
 func (b *BinanceClient) GetOrder(symbol, orderID string) (*Order, error) {
-	ctx := context.Background()
+	return WithRetry(func() (*Order, error) {
+		ctx := context.Background()
 
-	orderIDInt, err := strconv.ParseInt(orderID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("invalid order ID: %w", err)
-	}
+		orderIDInt, err := strconv.ParseInt(orderID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid order ID: %w", err)
+		}
 
-	response, err := b.client.NewGetOrderService().
-		Symbol(symbol).
-		OrderID(orderIDInt).
-		Do(ctx)
-	if err != nil {
-		return nil, err
-	}
+		response, err := b.client.NewGetOrderService().
+			Symbol(symbol).
+			OrderID(orderIDInt).
+			Do(ctx)
+		if err != nil {
+			return nil, err
+		}
 
-	executedQty, _ := strconv.ParseFloat(response.ExecutedQuantity, 64)
-	price, _ := strconv.ParseFloat(response.Price, 64)
-	quantity, _ := strconv.ParseFloat(response.OrigQuantity, 64)
+		executedQty, _ := strconv.ParseFloat(response.ExecutedQuantity, 64)
+		price, _ := strconv.ParseFloat(response.Price, 64)
+		quantity, _ := strconv.ParseFloat(response.OrigQuantity, 64)
 
-	return &Order{
-		OrderID:     strconv.FormatInt(response.OrderID, 10),
-		Symbol:      response.Symbol,
-		Side:        OrderSide(response.Side),
-		Type:        OrderType(response.Type),
-		Price:       price,
-		Quantity:    quantity,
-		ExecutedQty: executedQty,
-		Status:      OrderStatus(response.Status),
-		CreatedAt:   time.Unix(0, response.Time*int64(time.Millisecond)),
-		UpdatedAt:   time.Unix(0, response.UpdateTime*int64(time.Millisecond)),
-	}, nil
+		return &Order{
+			OrderID:     strconv.FormatInt(response.OrderID, 10),
+			Symbol:      response.Symbol,
+			Side:        OrderSide(response.Side),
+			Type:        OrderType(response.Type),
+			Price:       price,
+			Quantity:    quantity,
+			ExecutedQty: executedQty,
+			Status:      OrderStatus(response.Status),
+			CreatedAt:   time.Unix(0, response.Time*int64(time.Millisecond)),
+			UpdatedAt:   time.Unix(0, response.UpdateTime*int64(time.Millisecond)),
+		}, nil
+	}, DefaultRetryConfig())
 }
 
 // CancelOrder cancels an order

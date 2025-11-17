@@ -265,7 +265,14 @@ func cmdLogin(c *cli.Context) error {
 		return fmt.Errorf("failed to create token store: %w", err)
 	}
 
-	jwtManager = auth.NewJWTManager(tokenStore, "secret-key")
+	// Get JWT secret from environment or use default for development
+	jwtSecret := os.Getenv("JWT_SECRET_KEY")
+	if jwtSecret == "" {
+		jwtSecret = "dev-secret-key-change-in-production"
+		log.Println("⚠️  Using default JWT secret. Set JWT_SECRET_KEY environment variable in production!")
+	}
+
+	jwtManager = auth.NewJWTManager(tokenStore, jwtSecret)
 	if err := jwtManager.SaveToken(authResp.Token); err != nil {
 		return fmt.Errorf("failed to save token: %w", err)
 	}
@@ -418,7 +425,13 @@ func cmdStart(c *cli.Context) error {
 		return fmt.Errorf("failed to load token store: %w", err)
 	}
 
-	jwtManager = auth.NewJWTManager(tokenStore, "secret-key")
+	// Get JWT secret from environment or use default for development
+	jwtSecret := os.Getenv("JWT_SECRET_KEY")
+	if jwtSecret == "" {
+		jwtSecret = "dev-secret-key-change-in-production"
+	}
+
+	jwtManager = auth.NewJWTManager(tokenStore, jwtSecret)
 	token, err := jwtManager.GetToken()
 	if err != nil {
 		return fmt.Errorf("not authenticated. Run 'premium-client login' first")

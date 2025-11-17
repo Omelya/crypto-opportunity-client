@@ -6,6 +6,8 @@ import "time"
 type ArbitrageOpportunity struct {
 	ID                  uint      `json:"id"`
 	Pair                string    `json:"pair"`
+	BaseAsset           string    `json:"base_asset"`   // e.g., "BTC"
+	QuoteAsset          string    `json:"quote_asset"`  // e.g., "USDT"
 	ExchangeBuy         string    `json:"exchange_buy"`
 	ExchangeSell        string    `json:"exchange_sell"`
 	PriceBuy            float64   `json:"price_buy"`
@@ -32,7 +34,8 @@ type Trade struct {
 	ExpectedProfit      float64    `json:"expected_profit"`
 	ActualProfit        float64    `json:"actual_profit"`
 	ActualProfitPercent float64    `json:"actual_profit_percent"`
-	Status              string     `json:"status" gorm:"index"` // pending, executing, completed, failed
+	Status              string     `json:"status" gorm:"index"` // pending, executing, completed, failed, stuck
+	IsStuck             bool       `json:"is_stuck" gorm:"index"` // Buy filled but sell failed
 	Error               string     `json:"error,omitempty"`
 	ExecutionTimeMs     int        `json:"execution_time_ms"`
 	CreatedAt           time.Time  `json:"created_at"`

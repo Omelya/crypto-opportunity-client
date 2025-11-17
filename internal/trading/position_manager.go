@@ -1,6 +1,7 @@
 package trading
 
 import (
+	"fmt"
 	"sync"
 
 	"github.com/Omelya/crypto_opportunity_client/internal/models"
@@ -25,7 +26,7 @@ func (pm *PositionManager) AddPosition(opp *models.ArbitrageOpportunity, amount 
 	defer pm.mu.Unlock()
 
 	position := &models.Position{
-		ID:           string(rune(opp.ID)),
+		ID:           fmt.Sprintf("%d", opp.ID),
 		Pair:         opp.Pair,
 		BuyExchange:  opp.ExchangeBuy,
 		SellExchange: opp.ExchangeSell,

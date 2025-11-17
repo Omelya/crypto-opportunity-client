@@ -75,7 +75,10 @@ func (e *Executor) ExecuteArbitrage(opp *models.ArbitrageOpportunity, amount flo
 	log.Printf("📉 Placing SELL order on %s: %.8f %s", opp.ExchangeSell, actualQuantity, opp.Pair)
 	sellOrder, err := e.placeSellOrder(sellClient, opp, actualQuantity)
 	if err != nil {
-		return e.createErrorResult(opp.ID, fmt.Sprintf("sell order failed: %v", err), startTime), err
+		// CRITICAL: Buy filled but sell placement failed - stuck trade!
+		log.Printf("🔴 STUCK TRADE: Buy filled on %s but sell placement failed on %s: %v",
+			opp.ExchangeBuy, opp.ExchangeSell, err)
+		return e.createStuckTradeResult(opp.ID, buyOrder, nil, "sell_placement_failed", err.Error(), startTime), err
 	}
 
 	log.Printf("✅ Sell order placed: %s", sellOrder.OrderID)
@@ -85,7 +88,11 @@ func (e *Executor) ExecuteArbitrage(opp *models.ArbitrageOpportunity, amount flo
 	if err != nil {
 		// Try to cancel the order
 		sellClient.CancelOrder(opp.Pair, sellOrder.OrderID)
-		return e.createErrorResult(opp.ID, fmt.Sprintf("sell order not filled: %v", err), startTime), err
+
+		// CRITICAL: Buy filled but sell not filled - stuck trade!
+		log.Printf("🔴 STUCK TRADE: Buy filled on %s but sell not filled on %s: %v",
+			opp.ExchangeBuy, opp.ExchangeSell, err)
+		return e.createStuckTradeResult(opp.ID, buyOrder, sellOrder, "sell_fill_failed", err.Error(), startTime), err
 	}
 
 	actualSellPrice := sellOrder.Price
@@ -122,8 +129,8 @@ func (e *Executor) ExecuteArbitrage(opp *models.ArbitrageOpportunity, amount flo
 
 // checkBalances checks if exchanges have sufficient balance
 func (e *Executor) checkBalances(buyClient, sellClient exchange.Client, opp *models.ArbitrageOpportunity, amount, quantity float64) error {
-	// Extract base and quote assets from pair (e.g., "BTCUSDT" -> "BTC", "USDT")
-	baseAsset, quoteAsset := parseSymbol(opp.Pair)
+	// Extract base and quote assets - prefer from server, fallback to parsing
+	baseAsset, quoteAsset := getAssets(opp)
 
 	// Check buy exchange has enough quote asset (e.g., USDT)
 	buyBalance, err := buyClient.GetBalance(quoteAsset)
@@ -180,23 +187,51 @@ func (e *Executor) waitForOrderFill(client exchange.Client, symbol, orderID stri
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
+	var lastOrder *exchange.Order
+
 	for {
 		select {
 		case <-timeout:
+			// Check if partially filled on timeout
+			if lastOrder != nil && lastOrder.ExecutedQty > 0 {
+				log.Printf("⚠️ Order timeout but partially filled: %.8f / %.8f (%.1f%%)",
+					lastOrder.ExecutedQty, lastOrder.Quantity,
+					(lastOrder.ExecutedQty/lastOrder.Quantity)*100)
+				// Accept partial fill
+				return lastOrder, nil
+			}
 			return nil, exchange.ErrOrderTimeout
+
 		case <-ticker.C:
 			order, err := client.GetOrder(symbol, orderID)
 			if err != nil {
 				return nil, err
 			}
 
+			lastOrder = order
+
+			// Fully filled - success
 			if order.Status == exchange.OrderStatusFilled {
 				return order, nil
 			}
 
+			// Partially filled - continue waiting but will accept on timeout
+			if order.Status == exchange.OrderStatusPartiallyFilled {
+				log.Printf("⏳ Order partially filled: %.8f / %.8f (%.1f%%)",
+					order.ExecutedQty, order.Quantity,
+					(order.ExecutedQty/order.Quantity)*100)
+				continue
+			}
+
+			// Failed statuses - check if anything was filled
 			if order.Status == exchange.OrderStatusCanceled ||
 				order.Status == exchange.OrderStatusRejected ||
 				order.Status == exchange.OrderStatusExpired {
+				// If partially filled before cancellation, use what we got
+				if order.ExecutedQty > 0 {
+					log.Printf("⚠️ Order %s but partially filled: %.8f", order.Status, order.ExecutedQty)
+					return order, nil
+				}
 				return nil, fmt.Errorf("order %s: %s", orderID, order.Status)
 			}
 		}
@@ -214,22 +249,57 @@ func (e *Executor) createErrorResult(oppID uint, errorMsg string, startTime time
 	}
 }
 
+// createStuckTradeResult creates a trade result for stuck trades (buy filled but sell failed)
+// This is CRITICAL for tracking assets that are stuck on one exchange
+func (e *Executor) createStuckTradeResult(oppID uint, buyOrder *exchange.Order, sellOrder *exchange.Order, failureReason, errorMsg string, startTime time.Time) *models.TradeResult {
+	result := &models.TradeResult{
+		Success:         false,
+		OpportunityID:   oppID,
+		BuyOrderID:      buyOrder.OrderID,
+		ExecutionTimeMs: int(time.Since(startTime).Milliseconds()),
+		CompletedAt:     time.Now(),
+	}
+
+	if sellOrder != nil {
+		result.SellOrderID = sellOrder.OrderID
+	}
+
+	// Calculate potential loss/profit based on executed quantity
+	// This helps user understand the financial impact
+	buyValue := buyOrder.ExecutedQty * buyOrder.Price
+	result.ActualProfit = -buyValue // Potential loss if can't sell
+
+	result.Error = fmt.Sprintf("STUCK TRADE - %s: %s. Buy order filled: %.8f. MANUAL INTERVENTION REQUIRED!",
+		failureReason, errorMsg, buyOrder.ExecutedQty)
+
+	return result
+}
+
+// getAssets returns base and quote assets from opportunity
+// Prefers assets from server, falls back to parsing symbol
+func getAssets(opp *models.ArbitrageOpportunity) (base, quote string) {
+	// If server provides assets, use them (most reliable)
+	if opp.BaseAsset != "" && opp.QuoteAsset != "" {
+		return opp.BaseAsset, opp.QuoteAsset
+	}
+
+	// Fallback to parsing symbol
+	return parseSymbol(opp.Pair)
+}
+
 // parseSymbol parses trading pair into base and quote assets
 // Example: "BTCUSDT" -> "BTC", "USDT"
 func parseSymbol(symbol string) (string, string) {
-	// Simple implementation - assumes USDT as quote
-	// In production, should use exchange info API
-	if len(symbol) > 4 && symbol[len(symbol)-4:] == "USDT" {
-		return symbol[:len(symbol)-4], "USDT"
-	}
-	if len(symbol) > 3 && symbol[len(symbol)-3:] == "USD" {
-		return symbol[:len(symbol)-3], "USD"
-	}
-	if len(symbol) > 3 && symbol[len(symbol)-3:] == "BTC" {
-		return symbol[:len(symbol)-3], "BTC"
+	// Try common quote currencies in order of likelihood
+	commonQuotes := []string{"USDT", "USDC", "BUSD", "USD", "EUR", "BTC", "ETH"}
+
+	for _, quote := range commonQuotes {
+		if len(symbol) > len(quote) && symbol[len(symbol)-len(quote):] == quote {
+			return symbol[:len(symbol)-len(quote)], quote
+		}
 	}
 
-	// Fallback: assume last 4 chars are quote
+	// Fallback: assume last 4 chars are quote (not ideal but better than nothing)
 	if len(symbol) > 4 {
 		return symbol[:len(symbol)-4], symbol[len(symbol)-4:]
 	}
